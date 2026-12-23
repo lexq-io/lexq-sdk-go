@@ -1,0 +1,20 @@
+# Actions are pinned to commit SHAs, so none of them changes on its own. That pins their
+# code, not what they fetch when they run: setup-go picks the patch release of the Go
+# version a workflow names, such as 1.27. Dependabot proposes new versions of the actions as
+# pull requests. The module requires no other, so there is nothing else to update.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # Skip versions released less than 7 days ago, so a compromised release
+    # has a week to be found and pulled before it is proposed here.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+    # Minor and patch updates share one pull request; each major update opens its own.
+    groups:
+      actions:
+        update-types: [minor, patch]

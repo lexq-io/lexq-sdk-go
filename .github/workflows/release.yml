@@ -1,0 +1,60 @@
+name: Release
+
+# A maintainer pushes the v<version> tag after merging the pull request that raises the
+# version (CONTRIBUTING.md). The tag is the release, because the go command finds versions by
+# the tags of the repository. This workflow checks the tag, then has the module proxy fetch it,
+# so that pkg.go.dev shows the version. It needs no secret but the token GitHub gives each job.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    # actions: read lets the first step read the CI runs of the tagged commit.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # CI runs on each push to main, on each supported Go version. If CI has not finished,
+      # re-run this workflow once CI passes.
+      - name: Check that CI passed on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA" --jq '[.workflow_runs[] | {status, conclusion}]')
+          echo "CI runs for the push of this commit to main: $runs"
+          test "$(jq 'length > 0 and all(.conclusion == "success")' <<< "$runs")" = true
+
+      # No token left on disk: nothing in this job pushes. The next check needs the whole history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # Pull requests merge by squash, so a commit of a pull request's own branch never
+      # reaches main, and a tag on one would release what main does not hold.
+      - name: Check that main holds the tagged commit
+        run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+
+      - name: Check that the tag names the version in doc.go
+        run: grep -Fx "const version = \"${GITHUB_REF_NAME#v}\"" doc.go
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          cache: false
+
+      # The proxy can keep the first commit it fetches for a version, even when the tag moves.
+      - name: Have the module proxy fetch the version, and check that it got the tagged commit
+        working-directory: ${{ runner.temp }}
+        env:
+          GOPROXY: https://proxy.golang.org
+        run: |
+          go list -m -json "github.com/$GITHUB_REPOSITORY@$GITHUB_REF_NAME" | tee version.json
+          test "$(jq -r .Origin.Hash version.json)" = "$GITHUB_SHA"
