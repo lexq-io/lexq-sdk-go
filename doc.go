@@ -10,4 +10,4 @@ package lexq
 
 // version is the version of this module. The client sends it in its User-Agent, and the tag of a
 // release is "v" and this version.
-const version = "0.1.0"
+const version = "0.1.1"

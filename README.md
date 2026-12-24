@@ -4,7 +4,7 @@ The Go client for the [LexQ](https://lexq.io) execution API. It needs Go 1.26 or
 nothing outside Go's standard library.
 
 ```sh
-go get github.com/lexq-io/lexq-sdk-go@v0.1.0
+go get github.com/lexq-io/lexq-sdk-go@v0.1.1
 ```
 
 The [Execution API reference](https://docs.lexq.io/api/execution) describes the API this
@@ -72,6 +72,7 @@ func charge(ctx context.Context, groupID, orderID, customerKey string, amount js
 		func(failed *lexq.Error) (json.Number, error) { return amount, nil },
 		// A/B routing reads trafficKey from the contexts. In the facts it is ignored.
 		// Make it a surrogate key or a keyed hash, never an email address or a phone number.
+		// Send it as a string: as JSON numbers, 109 and 109.0 can get different versions.
 		lexq.WithContexts(map[string]any{"trafficKey": customerKey}),
 		lexq.WithIdempotencyKey("checkout-"+orderID),
 	)
