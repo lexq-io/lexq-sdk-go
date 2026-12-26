@@ -43,11 +43,10 @@ generate one per call and use it for every attempt of that call. Serialize the b
 and resend those bytes, because a body serialized a second time can differ. LexQ compares
 a repeat with the first request after parsing it: whitespace and the order of object keys
 do not matter, but the order of list elements and the way each number is written do, so
-`150000` and `150000.0` are different requests. Keys are not scoped to a group, so the
-group in the path is compared too: the same key and body sent to another group is a
-different request. For composite execution the target groups are compared too, though
-not their order. Retries are on by default. The client or a single call can turn them
-off.
+`150000` and `150000.0` are different requests. Keys are not scoped to a group, so LexQ
+compares the group in the path too: the same key and body sent to another group is a
+different request. For composite execution it compares the target groups, but not their
+order. Retries are on by default. The client or a single call can turn them off.
 
 | What came back | Retry |
 |---|---|
@@ -55,10 +54,10 @@ off.
 | `502` or `504` | Once per call, with backoff, while the deadline allows |
 | `503` | Yes, with backoff, while the deadline allows |
 | `429` | Yes, after `Retry-After` if the response has one, or else after a longer wait, while the deadline allows |
-| `409` with `I-002` | Yes, after a longer wait than a backoff, while the deadline allows. Another request with this key started less than a minute ago, and it is still running or failed without freeing the key. A request still running a minute after it started no longer holds the key, so a retry then runs the decision again and is billed as a new call |
-| `409` with `I-001` | Never. LexQ holds a successful decision for this key, made within the last 24 hours for a different request. Only a new key works until that decision is 24 hours old |
-| `403` with `B-008` | Never. The plan's monthly execution quota cannot cover the call, and a retry fails the same way until the quota resets or the plan is upgraded |
-| `500` with `P-003` | Never. An action of a matched rule failed, and running the request again fails the same way until the rule or LexQ changes |
+| `I-002` (`409`) | Yes, after a longer wait than a backoff, while the deadline allows. Another request with this key started less than a minute ago, and it is still running or failed without freeing the key. A request still running a minute after it started no longer holds the key, so a retry then runs the decision again and is billed as a new call |
+| `I-001` (`409`) | Never. LexQ holds a successful decision for this key, made within the last 24 hours for a different request. Only a new key works until that decision is 24 hours old |
+| `B-008` (`403`) | Never. The plan's monthly execution quota cannot cover the call, and a retry fails the same way until the quota resets or the plan is upgraded |
+| `P-003` (`500`) | Never. An action of a matched rule failed, and running the request again fails the same way until the rule or LexQ changes |
 | Anything else | No |
 
 A row that names a code applies to that code whatever the HTTP status, and wins over a
@@ -70,7 +69,7 @@ a `502` or `504`. A call sends such an attempt again only once: a timeout, a fai
 connection, a `502`, and a `504` share that one retry, and once it is used, the next
 attempt that fails in one of those ways ends the call. A connection that failed before the
 request went out counts the same. Retries after `503`, `429`, and `I-002` do not use that
-retry.
+retry. [Connections](#connections) says which connection the one retry may use.
 
 Retries also stop after the number of attempts in [Defaults](#defaults), even when the
 deadline has time left.
@@ -87,9 +86,9 @@ In an organization that uses
 [Fail-open](https://docs.lexq.io/glossary#billing-and-infrastructure), LexQ keeps running
 calls through some outages in its own infrastructure. If the first request or a retry
 arrives during an outage that keeps LexQ from checking whether the idempotency key is
-already in use, the retry does not get `I-002` even while the first request is still
-running: it runs the decision again and is billed as a new call. An SDK's documentation
-must say so where it describes retries.
+already in use, a retry that arrives before LexQ has finished an earlier attempt may run
+the decision again and be billed as a new call. An SDK's documentation must say so where it
+describes retries.
 
 Composite execution, `POST /api/v1/execution/composite`, takes an `Idempotency-Key` and
 follows this safeguard as single-group execution does. Batch execution also takes an
@@ -102,18 +101,18 @@ every item and is billed as a new call.
 The breaker counts calls, not attempts. A call adds one when it ends with the fallback as
 a `deadline`, `timeout`, or `connection` failure, or as a `response` failure with a 5xx
 status, unless its `errorCode` is `P-003`. Any other call that got a response resets the
-count to zero. A call that sent nothing, because the breaker was open or the call
-failed before sending, leaves the count alone.
+count to zero. A call that made no attempt, because the breaker was open or the call
+failed before its first one, leaves the count alone.
 
 A `P-003` does not mean LexQ is down: it answered, and one rule's action failed. A
-service calls every group through one client, so counting it could let one group's
+service calls every group through one client, so counting a `P-003` could let one group's
 broken rule open the breaker and send the other groups' calls to the fallback.
 
 When the count reaches the threshold, the breaker opens: calls skip the network and go
 straight to the fallback. After a cool-down, one trial call goes through with its
-retries, while other calls keep getting the fallback. A call that fails before sending
-leaves the trial to the next call. If the trial adds to the count, the breaker opens
-again; otherwise it closes. The breaker belongs to the client instance, so a service
+retries, while other calls keep getting the fallback. A call that fails before its first
+attempt leaves the trial to the next call. If the trial adds to the count, the breaker
+opens again; otherwise it closes. The breaker belongs to the client instance, so a service
 creates one client and reuses it. One client is safe to use from many concurrent calls,
 and they share its breaker. The client can turn the breaker off.
 
@@ -136,9 +135,10 @@ the way the language reports a cancellation. Cancellation is not one of the erro
 reasons below. It leaves the breaker count alone, and canceling the breaker's trial call
 frees the trial for a later call. LexQ may still finish and bill a decision whose
 request was already sent. If that decision succeeded, repeating the call with the same
-key within 24 hours returns it. A canceled call does not report the idempotency key it
-used, so the documentation must tell callers to pass their own key when they may cancel
-a call but still want its decision.
+key within 24 hours returns it, unless a fault on LexQ's side keeps LexQ from finding it.
+A canceled call does not report the idempotency key it used, so the documentation must
+tell callers to pass their own key when they may cancel a call but still want its
+decision.
 
 ## Errors
 
@@ -154,13 +154,14 @@ Everything else uses the fallback. The error the fallback receives names one rea
 | Reason | The call ended because |
 |---|---|
 | `breaker_open` | The circuit breaker is open, so nothing was sent |
-| `invalid_input` | The SDK refused to send the request, for a reason in the list below |
+| `invalid_input` | The SDK refused to send the request, for a reason given below |
 | `deadline` | The call's deadline ran out before LexQ's whole answer arrived |
 | `timeout` | The last attempt did not get its whole answer within its own timeout, which ended before the call's deadline, and no retry followed |
-| `connection` | The last attempt could not connect, the connection broke, or what came back was not an HTTP response the SDK can read, such as an unrequested `101` |
+| `connection` | The last attempt could not connect or was refused a place on a full connection, the connection broke, or what came back was not an HTTP response the SDK can read, such as an unrequested `101` |
 | `response` | An answer came back that is not a decision |
 
-An SDK refuses a request as `invalid_input`, not as a programming error, when it has:
+An SDK refuses a request as `invalid_input`, not as a programming error, when the request
+has:
 
 - a value in the facts or contexts that JSON cannot carry as written, such as NaN,
   infinity, a list with a missing element, or a map with a key that is not a string
@@ -183,7 +184,8 @@ SDK refused the idempotency key itself, the error leaves the key out, because su
 can hold a character that breaks a log line, such as a line break.
 
 When LexQ finished the call's decision and it succeeded, repeating the call with the
-error's key within 24 hours returns the decision instead of running a second one.
+error's key within 24 hours returns the decision instead of running a second one,
+unless a fault on LexQ's side keeps LexQ from finding that decision.
 
 Callers log errors, so an error never carries the API key, a value from the facts or
 contexts, or a raw response body. Every message is one line of bounded length, even where
@@ -205,15 +207,18 @@ caller may want to know goes in the result or to an optional hook the caller own
   not stop the SDK from reading the body.
 - Never follow a redirect. Many HTTP clients follow redirects by default and would send
   the request's headers, `x-api-key` included, to the new address. A `3xx` is a failure
-  that keeps its status.
+  that keeps its status and any `errorCode` in its body.
 - Skip every `100` and every `102` to `199` that comes before the final response, and read
   the final one. RFC 9110 requires a client to be able to parse such responses, even ones
-  it did not expect. A `101` is outside this rule: it switches protocols, which only an
-  HTTP client that asked to switch can handle, and an SDK that did not ask treats an
-  attempt that gets one as a `connection` failure. A test answers an attempt with a `103`
-  before a decision and gets the decision.
+  it did not expect. When one attempt gets more than eight of them, an SDK may end it as a
+  `connection` failure instead. A `101` is outside this rule: it switches
+  protocols, which only an HTTP client that asked to switch can handle, and an SDK that did
+  not ask treats an attempt that gets one as a `connection` failure. A test answers an
+  attempt with a `103` before a decision and gets the decision.
 - A response whose body is not JSON, or has no `result`, is a failure that keeps its HTTP
-  status and any `errorCode` in the body.
+  status and any `errorCode` in the body. JSON is what RFC 8259 defines, in UTF-8 and
+  without a byte order mark. So a body is not JSON when it writes a number as `NaN` or
+  `0150000`, holds bytes that are not UTF-8, or arrives compressed.
 - Read at most the number of bytes in [Defaults](#defaults). A larger body is a failure
   that keeps its status, even when it carries a decision. A body whose declared length is
   over the limit is not read at all.
@@ -233,8 +238,12 @@ caller may want to know goes in the result or to an optional hook the caller own
   `code`, and reading the wrong key fails silently: every error arrives without a code.
   Compare `errorCode` only as a whole string, never by a part of it such as the letters
   before the hyphen, and keep it only when it has the form [Defaults](#defaults) gives.
-- Only a 2xx whose `result` is `SUCCESS` carries a decision. Any other response is a
-  failure even if it carries `data`.
+- Only a 2xx whose `result` is `SUCCESS` carries a decision, and only when its `data` is
+  an object with a `traceId` and an `executedAt`, each a string that is not empty, and a
+  `totalProcessingTimeMs` that is a whole number a signed 64-bit integer can hold, such as
+  `8` or `8.0`. The contexts and each layer of the facts must be objects, and each trace
+  list a list of objects, unless missing or `null`. Any other response is a failure that
+  keeps its status and any `errorCode`, even if it carries `data`.
 - Branch on `errorCode` as well as the status. `I-001` and `I-002` are both `409` and
   need opposite handling. The [error codes](https://docs.lexq.io/api/errors) reference
   promises that a code is never reused for another meaning. LexQ still adds codes and can
@@ -244,18 +253,18 @@ caller may want to know goes in the result or to an optional hook the caller own
 
 ### Returning a decision
 
-- Return every field LexQ sends in `data`, and add only `source`, which tells LexQ's
-  decision from the fallback's value. Besides the facts and `traceId`, that is
-  `executedAt`, `totalProcessingTimeMs`, `inputContexts`, `executionTraces`, and
-  `decisionTraces`. A field LexQ adds later reaches the caller too, before the SDK's types
-  name it. When they do, they make it optional, and the SDK accepts it when it is empty:
-  a retry that LexQ serves from the idempotency key can return a decision made before the
-  field existed, with the field `null`, `0`, or `false`. During a LexQ release, such a
-  retry can also lack a recently added field that the first response had, or carry `null`
-  for a recently added enum value. In every field that holds an enum value, such as a
-  trace's `status`, the SDK accepts `null` and any value it does not know, because LexQ
-  adds values. A test reads the single-group response the Execution API reference shows
-  and fails when one of its fields is missing from the result.
+- Return every field LexQ sends in `data`: `traceId`, `executedAt`,
+  `totalProcessingTimeMs`, `inputFacts`, `inputContexts`, `mutatedFacts`,
+  `generatedVariables`, `executionTraces`, and `decisionTraces`. Add only `source`, which
+  tells LexQ's decision from the fallback's value. A field LexQ adds later reaches the
+  caller too, before the SDK's types name it. When they do, they make it optional, and the
+  SDK accepts it when it is empty: a retry that LexQ serves from the idempotency key can
+  return a decision made before the field existed, with the field `null`, `0`, or `false`.
+  During a LexQ release, such a retry can also lack a recently added field that the first
+  response had, or carry `null` for a recently added enum value. In every field that holds
+  an enum value, such as a trace's `status`, the SDK accepts `null` and any value it does
+  not know, because LexQ adds values. A test reads the single-group response the Execution
+  API reference shows and fails when one of its fields is missing from the result.
 - A layer, the contexts, or a trace list that LexQ leaves out or sends as `null` is empty
   in the result.
 - Return the facts in the three layers LexQ sends, and never merge them. `inputFacts`
@@ -263,19 +272,19 @@ caller may want to know goes in the result or to an optional hook the caller own
   the request sent that a rule changed, so a fact whose value did not change is only in
   `inputFacts`. `generatedVariables` holds the keys the request did not send, such as a
   `SET_FACT` target, and keys that only describe the decision, such as
-  `paymentAmount__delta`, the net change to `paymentAmount` from the value the request
-  sent, which LexQ adds when a `MUTATE_FACT` changes it. The documentation must say where
-  a new value is, and that a caller who sends a decision's facts again leaves the
+  `paymentAmount__delta`. LexQ adds that one when a `MUTATE_FACT` changes `paymentAmount`, and
+  its value is the net change from the value the request sent. The documentation must say
+  where a new value is, and that a caller who sends a decision's facts again leaves the
   `__delta` keys out: LexQ answers a top-level key in `facts` that ends in `__delta` with
   `400` (`P-068`).
 - Make a block hard to miss. A `BLOCK` action does not fail the call. It writes
   `isBlocked: true` and `blockReason`, which arrive in `generatedVariables` when the
-  request did not send them. A request that sends `isBlocked` itself finds that key
-  elsewhere: in `mutatedFacts` when it sent another value, and only in `inputFacts` when
-  it sent `true`, because the value did not change. The documentation must show a check
-  that reads all three layers, and say to send an earlier block under another key, such
-  as `previouslyBlocked`, because a request that sends `isBlocked: true` looks blocked
-  whether or not a `BLOCK` ran.
+  request did not send them. When the request sends `isBlocked` itself, that key arrives
+  elsewhere: in `mutatedFacts` when the request sent another value, and only in
+  `inputFacts` when it sent `true`, because the value did not change. The documentation
+  must show a check that reads all three layers, and say to send an earlier block under
+  another key, such as `previouslyBlocked`, because a request that sends
+  `isBlocked: true` looks blocked whether or not a `BLOCK` ran.
 - Return `data.traceId`. It is the execution's audit handle, and the caller stores it with
   the record the decision applies to. A retry that LexQ served from the idempotency key
   returns the original `traceId` and `executedAt`.
@@ -340,7 +349,7 @@ caller may want to know goes in the result or to an optional hook the caller own
   with `400` (`P-015`), which names the key, before any rule runs. An SDK in a language
   with a second missing value, such as JavaScript's `undefined`, leaves out a key that
   holds it, as that language's JSON writer does. Inside a list, such a value fails the
-  call instead, as described under Errors.
+  call instead, as [Errors](#errors) says.
 - Some languages let a string hold an unpaired surrogate: one of U+D800 to U+DFFF that is
   not half of a surrogate pair. A group ID that holds one is a programming error:
   percent-encoding writes the UTF-8 bytes of each character, and UTF-8 cannot carry one.
@@ -361,7 +370,40 @@ caller may want to know goes in the result or to an optional hook the caller own
   documentation for `contexts` must say where it goes. LexQ stores the whole `contexts`
   object with the execution, so the documentation must also say to keep personal data out
   of it and to make `trafficKey` a surrogate key or a keyed hash, never an email address
-  or a phone number.
+  or a phone number. It must also say to send `trafficKey` as a string: LexQ routes a
+  number by the way it is written, so `109` and `109.0` can get different versions.
+
+### Connections
+
+An SDK may keep connections open for later calls. A network device, such as a firewall, can
+drop an open connection without telling either end. Every request sent on it then goes
+unanswered, although LexQ is up and a new connection would reach it.
+
+- Do not spend a call's one retry on a connection that may be lost. Over HTTP/1.1, after
+  an attempt times out on an open connection, or that connection breaks, the call's later
+  attempts go out on a new connection, or on one that has brought an answer since that
+  attempt began. When that connection was one kept from an earlier attempt, the next
+  attempts of all other calls do the same, first attempts included.
+- Over HTTP/2, many requests share a connection, and LexQ can be slow with one of them. So
+  a connection counts as lost only once requests have waited on it for some time and none
+  got an answer. The SDK sets that time below the default timeout of one attempt. LexQ may
+  only be slow, though, and the connection that takes over can turn out worse. So at first
+  it carries only the retries of calls that waited on the lost connection, and a few other
+  calls. Once it has brought a decision, it carries every call. When the lost connection
+  has stayed silent for much longer, any answer on the other one is enough to move every
+  call, even an answer that is not a decision.
+- Do not fail a call because a connection is full. A server can limit how many requests it
+  takes at once on an HTTP/2 connection, and some HTTP clients fail the ones past that
+  limit. The SDK lets an attempt past it wait for a place, or sends it on another
+  connection. An attempt that gets no place in time fails like any other without an answer,
+  and a call that ends with it adds one to the breaker's count. While LexQ answers too
+  slowly for a place to come free in time, an attempt without a place may fail at once, as
+  a `connection` failure.
+- Read an answer that comes before the whole request has gone out, such as a `413` to a
+  body that is too large. It is the attempt's answer, even when the rest of the request can
+  no longer go out.
+- Over HTTP/1.1, do not use a connection again when any part of an answer that no request
+  asked for can be read from it. The next request would take that answer for its own.
 
 ## Defaults
 
@@ -379,7 +421,7 @@ Every SDK uses these values.
 | Counted calls in a row that open the breaker | 5 |
 | Breaker cool-down before a trial | 10 seconds |
 | Largest response body read | 16 MiB |
-| Deepest nesting in a response body | 512 levels, counting the body's outermost braces |
+| Deepest nesting in a response body | 64 levels, counting the body's outermost braces |
 | Longest number in a response body | 10,000 characters |
 | Longest part of LexQ's `message` in an error message | 1,000 UTF-16 code units, then `...` |
 | Longest key path in an error message | 300 UTF-16 code units, then `...` |
@@ -387,8 +429,8 @@ Every SDK uses these values.
 | Form of a trace ID the error keeps | 1 to 64 ASCII letters, digits, hyphens, or underscores |
 
 The two lengths in an error message are counted after the text is made one line, as
-[Errors](#errors) describes.
-A cut never splits a surrogate pair, and the `...` is not counted.
+[Errors](#errors) describes. A cut never splits a surrogate pair, and the `...` is not
+counted.
 
 Safeguard 1 says who can change the deadline, and safeguards 2 and 3 say who can turn off
 the retries and the breaker. The client can also change the base URL, the timeout for one
@@ -412,7 +454,7 @@ LexQ's answer.
 | Length of a property name anywhere in the body | 256 characters, counted in UTF-16 code units | `400` (`C-013`) |
 | Items in a list | 1,000 | `400` (`P-064`) |
 | Length of a text value | 4,096 characters, counted in UTF-16 code units | `400` (`P-064`) |
-| Digits in a number | 34 before the decimal point and 34 after, counted with the number written in full and trailing zeros included, so `1.5e-34` has 35 after | `400` (`P-064`) |
+| Digits in a number | 34 before the decimal point and 34 after, counted with the number written in full and trailing zeros included, so `1.5E-34` has 35 after | `400` (`P-064`) |
 
 ## Tests
 
@@ -421,6 +463,12 @@ every pull request. Where the language checks types before the code runs, the fa
 test has a call without a fallback that must fail to compile. A test fails when the SDK's
 values differ from [Defaults](#defaults), or when the nesting it refuses differs from
 [LexQ limits](#lexq-limits).
+
+Where an SDK keeps connections open, a test drops the open ones without telling the SDK
+but lets new ones work, and the next call gets its decision from its retry. Where a
+connection carries several requests at once, a test makes more calls at once than the
+server takes on one connection, and every call gets a decision. Both run over the version
+of HTTP that the SDK uses with LexQ.
 
 ## Language mapping
 
@@ -441,4 +489,5 @@ of the specification it follows, and it says:
   creates, such as `__proto__` in JavaScript or `@class` in Java, and how it keeps them
   ordinary keys
 - how one client is shared across concurrent calls
+- the version of HTTP it uses with LexQ, and how it follows [Connections](#connections)
 - any rule that only that language has

@@ -212,11 +212,11 @@ func TestWhatIsNotJSON(t *testing.T) {
 
 func TestTheLimitsOfAResponse(t *testing.T) {
 	for _, brackets := range [][2]string{{"[", "]"}, {`{"a":`, "}"}} {
-		if _, err := readJSON([]byte(strings.Repeat(brackets[0], 512) + "1" + strings.Repeat(brackets[1], 512))); err != nil {
-			t.Errorf("512 levels of %s gave %v", brackets[0], err)
+		if _, err := readJSON([]byte(strings.Repeat(brackets[0], 64) + "1" + strings.Repeat(brackets[1], 64))); err != nil {
+			t.Errorf("64 levels of %s gave %v", brackets[0], err)
 		}
-		if _, err := readJSON([]byte(strings.Repeat(brackets[0], 513) + "1" + strings.Repeat(brackets[1], 513))); err != errTooDeep {
-			t.Errorf("513 levels of %s gave %v", brackets[0], err)
+		if _, err := readJSON([]byte(strings.Repeat(brackets[0], 65) + "1" + strings.Repeat(brackets[1], 65))); err != errTooDeep {
+			t.Errorf("65 levels of %s gave %v", brackets[0], err)
 		}
 	}
 	for _, number := range []string{strings.Repeat("9", 10000), "-1." + strings.Repeat("5", 9993) + "e+10"} {

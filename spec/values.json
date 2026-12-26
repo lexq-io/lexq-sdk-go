@@ -136,7 +136,7 @@
     "breakerThreshold": 5,
     "breakerCooldownMs": 10000,
     "maxResponseBytes": 16777216,
-    "maxResponseNestingDepth": 512,
+    "maxResponseNestingDepth": 64,
     "maxResponseNumberLength": 10000,
     "maxMessageLength": 1000,
     "maxKeyPathLength": 300,

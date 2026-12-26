@@ -1,19 +1,26 @@
 # Client contract
 
-The Go client follows v0.2.0 of the LexQ SDK specification. The specification's version
+The Go client follows v0.3.0 of the LexQ SDK specification. The specification's version
 numbers are separate from the client's. [spec/SPEC.md](spec/SPEC.md) is an unchanged copy
 of that version and says what the client must do when it calls LexQ. This file lists where
 the client does not yet do what that version says, and it maps the specification onto Go.
 
 ## Not followed yet
 
-The client falls short of that version in one place:
+Until an item is closed, the client does what the item says instead.
 
 - **Where the client starts** ([Sending a request](spec/SPEC.md#sending-a-request)): the
   client tells where it runs by `runtime.GOOS` alone. A program built for `GOOS=js` runs in
   a web page or in Node.js, and the client refuses to start in both, though Node.js can be a
   server. It could not reach LexQ there: with `GOOS=js`, Go's `net` package, through which the
   client connects, has no network.
+- **Answers that nobody asked for, outside Unix** ([Connections](spec/SPEC.md#connections)): on a
+  system other than Unix, such as Windows, the client can fail to notice an answer that arrives on
+  an unused connection just before the next request goes out on it.
+- **Early answers** ([Connections](spec/SPEC.md#connections)): LexQ can answer before it has the
+  whole request and then close the connection. An operating system can drop such an answer before
+  the client reads it, and the attempt then fails as `connection`. In the client's tests, Linux and
+  macOS never do that.
 
 ## Language mapping
 
@@ -30,6 +37,7 @@ The client falls short of that version in one place:
 | Which collections it refuses because it cannot rely on their order | None. Go has no set type, and a slice or an array has an order. A map goes out as a JSON object, whose key order LexQ ignores. A slice that the caller makes from the keys of a map is in no fixed order. The client cannot tell, so the documentation says to sort it. An iterator, such as the one `slices.Values` returns, is a function, and the client refuses every function. |
 | Which key names could change how its own objects behave or which types its parser creates, and how it keeps them ordinary keys | None. The client reads each JSON object into a `map[string]any` and never into a struct, so a key only ever names an entry of a map. |
 | How one client is shared across concurrent calls | A service creates one client and shares it. The client is safe to use from many goroutines at once, and those calls share its breaker and the connections it keeps open between calls. |
+| The version of HTTP it uses with LexQ, and how it follows [Connections](spec/SPEC.md#connections) | HTTP/1.1 only. See **HTTP** under [Rules only Go has](#rules-only-go-has). |
 | Any rule that only its language has | See [Rules only Go has](#rules-only-go-has). |
 
 ## Rules only Go has
@@ -81,12 +89,11 @@ kept connection fails, which would be an attempt that the client does not count.
   any call uses another that was open when the failed attempt began and has had no answer since.
   After a canceled attempt, later attempts can still use the other connections.
 - The client reads an answer that comes before the whole request is out, even when LexQ then
-  closes the connection, as long as the operating system still holds the answer.
+  closes the connection, except as [Not followed yet](#not-followed-yet) says.
 - Once any part of an answer arrives on a connection that no attempt is using, the client does
-  not use that connection again. Over HTTP/1.1, an answer does not say which request it is for,
-  so the client cannot recognize an answer that nobody asked for once the next request is on its
-  way. On a system other than Unix, such as Windows, it can also miss one that arrives just before
-  that.
+  not use that connection again, except as [Not followed yet](#not-followed-yet) says. Over
+  HTTP/1.1, an answer does not say which request it is for, so the client cannot recognize an
+  answer that nobody asked for once the next request is on its way.
 - When an attempt ends without its whole answer, the client closes the TCP connection under TLS.
   Closing the TLS session would write to it first. While LexQ reads nothing, that write can
   wait, and the call with it, past the deadline.

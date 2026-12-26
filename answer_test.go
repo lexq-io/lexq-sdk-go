@@ -302,7 +302,7 @@ func TestABodyAtALimitIsADecisionAndOnePastItIsNot(t *testing.T) {
 	}{
 		{"the size", func(past int) string { return short + strings.Repeat(" ", maxResponseBytes-len(short)+past) }, "LexQ answered 200 with a body larger than 16777216 bytes"},
 		// The body, data, and inputFacts take three levels.
-		{"the nesting", func(past int) string { return with(nested(512 - 3 + past)) }, "LexQ answered 200 with a body nested deeper than 512 levels"},
+		{"the nesting", func(past int) string { return with(nested(64 - 3 + past)) }, "LexQ answered 200 with a body nested deeper than 64 levels"},
 		// The sign counts.
 		{"the length of a number", func(past int) string { return with("-" + strings.Repeat("1", 10000-1+past)) }, "LexQ answered 200 with a number longer than 10000 characters"},
 	} {

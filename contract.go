@@ -46,7 +46,7 @@ const maxResponseBytes = 16777216
 
 // maxResponseNestingDepth is how many levels of objects and lists a response body may nest,
 // counting the body's outermost braces.
-const maxResponseNestingDepth = 512
+const maxResponseNestingDepth = 64
 
 // maxResponseNumberLength is the longest number a response body may hold, in characters as the
 // body writes it.

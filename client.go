@@ -166,7 +166,9 @@ func WithBreakerCooldown(cooldown time.Duration) ClientOption {
 // WithContexts sends contexts with the facts. A value that rules read belongs in the facts. LexQ
 // stores the whole object with the execution, so keep personal data out of it. A/B routing reads
 // its trafficKey from here: make it a surrogate key or a keyed hash, never an email address or a
-// phone number. In the facts it is ignored. With nil contexts, the call sends none.
+// phone number. Send it as a string: LexQ routes a JSON number by the way it is written, so 109
+// and 109.0 can get different versions. In the facts, trafficKey is ignored. With nil contexts,
+// the call sends none.
 func WithContexts(contexts map[string]any) CallOption {
 	return callOption(func(s *callSettings) error {
 		s.contexts = contexts
